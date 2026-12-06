@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v119)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v120)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -130,8 +130,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 119;
-const APP_UPDATED_AT = "2026-12-06 15:57"; // 원본 엑셀 저장 용량 개선 V01
+const APP_VERSION = 120;
+const APP_UPDATED_AT = "2026-12-06 16:05"; // 원본 엑셀 저장 용량 개선 V01
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -2310,7 +2310,7 @@ const handleLogin = async ev => {
                                                             const group=dailyRunGroups.get(dateDay(d));
                                                             const isExpandedFirst=group?.count>1&&group.first===d&&isDailyRunExpanded(dateDay(d));
                                                             return(
-                                                                <td key={i} style={{...displayCellStyle(item,0,d),...(wkStart?{backgroundColor:"#FFF1DF",color:"#C06014"}:{}),...(isExpandedFirst?{boxShadow:"inset 0 0 0 9999px rgba(251,146,60,0.13)"}:{})}} className={`py-4 px-4 text-center font-bold ${bgNew} ${wkStart?"text-orange-600":num===null?"text-slate-300":num===0?"text-red-500":"text-slate-700"}`}>
+                                                                <td key={i} style={{...displayCellStyle(item,0,d),...(wkStart?{backgroundColor:"#FFF1DF",color:"#C06014"}:{}),...(isExpandedFirst?{backgroundColor:"#e7f2ff"}:{})}} className={`py-4 px-4 text-center font-bold ${bgNew} ${wkStart?"text-orange-600":num===null?"text-slate-300":num===0?"text-red-500":"text-slate-700"}`}>
                                                                     {num!==null?(isNaN(num)?String(v):num.toLocaleString()):"-"}
                                                                 </td>
                                                             );
