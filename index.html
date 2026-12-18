@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v121)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v122)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -115,8 +115,7 @@
 
         .stock-run-date{position:relative;display:inline-flex;align-items:center;justify-content:center;width:100%;border:0;padding:0;background:transparent;color:inherit;font:inherit;line-height:inherit;white-space:nowrap;cursor:pointer;border-radius:4px}
         .stock-toggle-header:hover{box-shadow:inset 0 0 0 9999px rgba(100,116,139,.13)}.stock-run-date:focus-visible{outline:2px solid #64748b;outline-offset:4px}
-        .stock-run-dot{position:absolute;left:50%;bottom:-6px;transform:translateX(-50%);width:5px;height:5px;border-radius:50%;background:#94a3b8;border:1px solid #94a3b8;pointer-events:none}
-        .stock-run-date[aria-expanded="true"]{background:#fed7aa;color:#9a3412;box-shadow:0 0 0 3px #fed7aa}.stock-run-dot.is-open{background:#ea580c;border-color:#ea580c}
+        .stock-run-date[aria-expanded="true"]{background:#fed7aa;color:#9a3412;box-shadow:0 0 0 3px #fed7aa}
         .dashboard-pane[hidden]{display:none!important}
         .stock-column-head{display:flex;position:relative;flex-direction:column;align-items:center;justify-content:center;min-height:37px;gap:1px}
         .stock-column-delete{height:13px;width:18px;line-height:12px;border:0;background:transparent;color:#a8b2c1;font-size:14px;cursor:pointer;border-radius:3px}
@@ -130,8 +129,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 121;
-const APP_UPDATED_AT = "2026-12-17 17:52"; // 원본 엑셀 저장 용량 개선 V01
+const APP_VERSION = 122;
+const APP_UPDATED_AT = "2026-12-18 15:47"; // 원본 엑셀 저장 용량 개선 V01
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -1242,7 +1241,7 @@ function AdsPanel({days,conversionDays,billingDays,busy,status,job,onSync,onCanc
 function StockRunHeading({date,info,expanded,onToggle}){
  if(!info||info.count<2||info.first!==date)return <span>{date.slice(5)}</span>;
  const label=date.slice(0,10)+' 추가 기록 '+(info.count-1)+'개 '+(expanded?'접기':'펼치기');
- return <button type="button" className="stock-run-date" aria-expanded={expanded} aria-label={label} title={label} onClick={event=>{event.stopPropagation();onToggle();}}><span>{date.slice(5)}</span><span aria-hidden="true" className={`stock-run-dot${expanded?' is-open':''}`}/></button>;
+ return <button type="button" className="stock-run-date" aria-expanded={expanded} aria-label={label} title={label} onClick={event=>{event.stopPropagation();onToggle();}}><span>{date.slice(5)}</span></button>;
 }
 
 const stockAutoMonth=(dates,mode,today=todayKst())=>mode==='MONTH'?null:(dates.map(date=>String(date).slice(0,10)).filter(date=>/^\d{4}-\d{2}-\d{2}$/.test(date)).sort().at(-1)||today).slice(0,7);
@@ -2328,7 +2327,7 @@ const handleLogin = async ev => {
                                             <tr className="text-slate-600 text-xs font-bold uppercase whitespace-nowrap border-b-2 border-slate-200">
                                                 <th className="py-3 px-5 fc1 bg-slate-100">상품명</th><th className="py-3 px-5 fc2 bg-slate-100">구성</th><th className="py-3 px-5 fc3 bg-slate-100 shadow-[2px_0_4px_-2px_rgba(0,0,0,0.2)]">SKU ID</th>
                                                 {visRD.length===0&&<th className="py-3 px-5">해당 기간 데이터 없음</th>}
-                                                {visRD.map((d,i)=><th key={d} scope="col" onClick={dailyRunGroups.get(dateDay(d))?.count>1&&dailyRunGroups.get(dateDay(d))?.first===d?()=>toggleDailyRun(dateDay(d)):undefined} className={`py-1 px-2 text-center sticky top-0 z-20 ${dailyRunGroups.get(dateDay(d))?.count>1&&dailyRunGroups.get(dateDay(d))?.first===d?"stock-toggle-header cursor-pointer ":""}${isWeekStartDate(rDates,rDates.indexOf(d))?"bg-orange-100 text-orange-700":"bg-slate-100"}`}><div className="stock-column-head">{isRapidStockRun(d,rDates,stockRunTimes)?<button type="button" className="stock-column-delete" aria-label={d+' 재고 기록 삭제'} title={d+' 기록 삭제'} disabled={excelBusy||adsBusy||stockRun.phase==='loading'||stockRun.phase==='login'} onClick={()=>deleteStockColumn(d)}>×</button>:<span aria-hidden="true" style={{height:13}}/>}<StockRunHeading date={d} info={dailyRunGroups.get(dateDay(d))} expanded={isDailyRunExpanded(dateDay(d))} onToggle={()=>toggleDailyRun(dateDay(d))}/><span className="stock-column-time" aria-hidden={!isAdditionalStockRun(d)||!stockRunTime(stockRunTimes[d])} title={isAdditionalStockRun(d)&&stockRunTime(stockRunTimes[d])?'수집 완료 시각':undefined}>{isAdditionalStockRun(d)?stockRunTime(stockRunTimes[d]):null}</span></div></th>)}
+                                                {visRD.map((d,i)=><th key={d} scope="col" onClick={dailyRunGroups.get(dateDay(d))?.count>1&&dailyRunGroups.get(dateDay(d))?.first===d?()=>toggleDailyRun(dateDay(d)):undefined} className={`py-1 px-2 text-center sticky top-0 z-20 ${dailyRunGroups.get(dateDay(d))?.count>1&&dailyRunGroups.get(dateDay(d))?.first===d?"stock-toggle-header cursor-pointer ":""}${isWeekStartDate(rDates,rDates.indexOf(d))?"bg-orange-100 text-orange-700":"bg-slate-100"}`}><div className="stock-column-head">{isRapidStockRun(d,rDates,stockRunTimes)?<button type="button" className="stock-column-delete" aria-label={d+' 재고 기록 삭제'} title={d+' 기록 삭제'} disabled={excelBusy||adsBusy||stockRun.phase==='loading'||stockRun.phase==='login'} onClick={()=>deleteStockColumn(d)}>×</button>:<span aria-hidden="true" style={{height:13}}/>}<StockRunHeading date={d} info={dailyRunGroups.get(dateDay(d))} expanded={isDailyRunExpanded(dateDay(d))} onToggle={()=>toggleDailyRun(dateDay(d))}/><span className="stock-column-time" aria-hidden={!stockRunTime(stockRunTimes[d])} title={stockRunTime(stockRunTimes[d])?'수집 완료 시각':undefined}>{stockRunTime(stockRunTimes[d])}</span></div></th>)}
                                             </tr>
                                         </thead>
                                         <tbody className="text-sm">
