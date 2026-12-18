@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v120)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v121)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -130,8 +130,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 120;
-const APP_UPDATED_AT = "2026-12-06 16:05"; // 원본 엑셀 저장 용량 개선 V01
+const APP_VERSION = 121;
+const APP_UPDATED_AT = "2026-12-17 17:52"; // 원본 엑셀 저장 용량 개선 V01
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -1069,6 +1069,25 @@ function AppFileInfo(){
  return <p className="mt-1 text-xs font-normal text-slate-400" title={'GitHub의 index.html 최종 업로드 시각 · 한국 시간. 코드 수정: '+APP_UPDATED_AT}>파일 업로드: {label}</p>;
 }
 
+function StockProgress({run}){
+ const {phase,message,percent=0,details=[]}=run;
+ if(phase==='idle')return null;
+ const error=phase==='error',done=phase==='done',login=phase==='login',active=!error&&!done;
+ const title=error?'재고 수집 오류':done?'재고 저장 완료':login?'쿠팡 로그인 대기':'재고 수집 중';
+ return <div className="rounded-2xl border px-4 py-3" style={{backgroundColor:error?'#fff1f2':done?'#effaf4':login?'#fff9ec':'#eff6ff',borderColor:error?'#fecaca':done?'#bbebce':login?'#f7dfaa':'#bfdbfe',color:error?'#991b1b':done?'#166534':login?'#92400e':'#1e40af'}}>
+  <div className="mb-2 flex items-center justify-between gap-3 text-sm font-bold"><span>{title}</span><span className="text-xs">{done?'100%':error?'중단':login?'로그인 필요':percent>=20?percent+'%':'확인 중'}</span></div>
+  {!error&&<div role="progressbar" aria-label="재고 수집 진행" aria-valuemin={0} aria-valuemax={100} aria-valuenow={percent} aria-valuetext={title+' · '+message} className="relative h-3 overflow-hidden rounded-full" style={{background:'#dbe5ee'}}>
+   <div className="relative h-full overflow-hidden rounded-full transition-all duration-500" style={{width:percent+'%',background:done?'#22a06b':login?'#e6a23c':'#4385eb'}}>
+    {active&&<div aria-hidden="true" className="ads-loading-sweep absolute inset-y-0 w-1/3 rounded-full" style={{background:'rgba(255,255,255,.40)'}}/>}
+   </div>
+  </div>}
+  <div role={error?'alert':'status'} className="mt-2 text-sm">{message}</div>
+  {login&&<div className="mt-1 text-xs">10초 간격으로 로그인 상태를 자동 확인합니다. 이 페이지를 닫지 마세요.</div>}
+  {details.map((d,i)=><div key={i} className="mt-1 text-xs whitespace-pre-wrap">• {d}</div>)}
+  {error&&<div className="mt-2 text-xs">기존 재고 기록은 유지됩니다. 보조 기능이 설치되어 있는지 확인해 주세요.</div>}
+ </div>;
+}
+
 function AdsProgress({job,busy}){
  if(!job||job.phase==='complete')return null;
  const stopped=['cancelled','cancelling'].includes(job.phase),running=busy&&['collecting','saving'].includes(job.phase),error=!running&&!stopped;
@@ -1668,8 +1687,6 @@ function App() {
 
 
     const stockBusyRef = useRef(false);
-    const stockAdsPendingRef = useRef(false);
-    const loginWaitRef = useRef(0);
     const bridgeRequest = (type, queries=[], timeout=8000) => new Promise((resolve,reject)=>{
         const requestId='stock-'+Date.now()+'-'+Math.random().toString(36).slice(2);
         const onMessage=e=>{const d=e.data||{};if(e.source!==window||e.origin!==location.origin||d.source!=='yorgo-extension'||d.requestId!==requestId)return;clearTimeout(timer);window.removeEventListener('message',onMessage);resolve(d);};
@@ -1782,7 +1799,7 @@ function App() {
       finally{adsBusyRef.current=false;setAdsBusy(false);}
     };
     const syncAds = async (range=null,{showTab=false,maintain=false}={}) => {
-      if(adsBusyRef.current)return;
+      if(adsBusyRef.current||stockBusyRef.current||excelBusyRef.current)return;
       adsBusyRef.current=true;setAdsBusy(true);const run=++adsRunRef.current,current=()=>adsRunRef.current===run;
       let dates=[],savedTasks=0,completed=0,requestLabel='보관 자료 확인',workerStarted=false,saved=new Map();
       setAdsFailedFile(null);setAdsStatus('보관 자료 확인 중');setAdsJob(null);
@@ -1874,24 +1891,50 @@ function App() {
         }
       }
     };
-    const handleStockFetch = async (automatic=false) => {
-        automatic=automatic===true;
-        if(stockBusyRef.current||excelBusyRef.current||adsBusyRef.current)return;stockBusyRef.current=true;if(!automatic)stockAdsPendingRef.current=true;
+    const handleStockFetch = async () => {
+        if(stockBusyRef.current||excelBusyRef.current||adsBusyRef.current)return;
+        stockBusyRef.current=true;
+        let saved=false,progressTimer=null,polling=false,collecting=false,loginSince=0;
+        const show=(phase,message,percent,details=[])=>setStockRun({phase,message,percent,details});
         try{
-            if(!useFirebase)throw new Error('클라우드 연결이 없어 저장하지 않았습니다.');const check=inventoryQueries();
+            show('loading','Chrome 보조 기능 연결 확인 중',5);
+            if(!useFirebase)throw new Error('클라우드 연결이 없어 저장하지 않았습니다.');
+            const check=inventoryQueries();
             if(!check.latest||!check.tracked.length||check.problems.length)throw new Error(check.problems.join(', ')||'조회할 숫자 재고 상품이 없습니다.');
-            if(!automatic)setStockRun({phase:'loading',message:'Chrome 보조 기능 연결 확인 중...',details:[]});
-            const ping=await bridgeRequest('YORGO_STOCK_PING');if(!ping.ok)throw new Error('보조 기능을 사용할 수 없습니다: '+ping.status);
-            if(!automatic)setStockRun({phase:'loading',message:check.queries.length+'개 상품의 화면 표시 재고을 조회 중입니다. 잠시 기다려주세요.',details:[]});
-            const response=await bridgeRequest('YORGO_STOCK_FETCH',[...new Set(check.queries.map(stockQuery))],260000);
-            if(response.retryAfterLogin){if(!loginWaitRef.current)loginWaitRef.current=Date.now();setStockRun({phase:'login',message:response.loginOpened?'쿠팡 창을 열었습니다. 로그인하면 10초 간격으로 확인해 자동 수집합니다. 이 페이지를 닫지 마세요.':'쿠팡 로그인이 필요합니다. 아래 로그인 링크를 열어주세요. 로그인 후 자동 확인합니다.',details:[]});return;}
+            const ping=await bridgeRequest('YORGO_STOCK_PING');
+            if(!ping.ok)throw new Error('보조 기능을 사용할 수 없습니다: '+ping.status);
+            const queries=[...new Set(check.queries.map(stockQuery))];
+            const pollProgress=async()=>{
+                if(polling||!collecting)return;polling=true;
+                try{
+                    const r=await bridgeRequest('YORGO_STOCK_PING',undefined,6000),p=r.stockProgress;
+                    if(!collecting||!p||p.phase!=='collecting'||p.total!==queries.length||!Number.isSafeInteger(p.done)||p.done<0||p.done>p.total)return;
+                    show('loading','재고 수집 중 · 검색 '+p.done+'/'+p.total+'건 완료',20+Math.round(65*p.done/p.total));
+                }catch{}finally{polling=false;}
+            };
+            progressTimer=setInterval(pollProgress,2000);
+            show('loading',check.queries.length+'개 상품의 재고를 확인하고 있습니다.',15);
+            let response;
+            while(true){
+                collecting=true;
+                try{response=await bridgeRequest('YORGO_STOCK_FETCH',queries,260000);}
+                finally{collecting=false;}
+                if(!response.retryAfterLogin)break;
+                if(!loginSince)loginSince=Date.now();
+                if(Date.now()-loginSince>=180000)throw new Error('로그인 대기 시간이 지났습니다. 쿠팡 로그인 후 현재고 불러오기를 다시 눌러주세요.');
+                show('login',response.loginOpened?'쿠팡 창에서 로그인해 주세요. 로그인하면 자동으로 수집합니다.':'쿠팡 로그인이 필요합니다. 로그인 후 자동으로 수집합니다.',15);
+                await new Promise(resolve=>setTimeout(resolve,10000));
+                if(Date.now()-loginSince>=180000)throw new Error('로그인 대기 시간이 지났습니다. 쿠팡 로그인 후 현재고 불러오기를 다시 눌러주세요.');
+            }
             if(!response.ok){const states=[...new Set((response.results||[]).filter(r=>!r.complete||r.status!=='OK').map(r=>r.status))];throw new Error('쿠팡 조회 실패 ('+(states.join(', ')||response.status)+'). 쿠팡 로그인/새로고침 후 재시도하세요. 재고는 저장하지 않았습니다.');}
-            loginWaitRef.current=0;const runDate=await applyInventoryResults(check.queries,response);setStockRun({phase:'done',message:check.queries.length+'개 상품을 '+runDate+' 열로 추가했습니다. 기존 기록은 유지했습니다.',details:[]});
-        }catch(e){setStockRun({phase:'error',message:'저장하지 않았습니다.',details:[String(e.message||e)]});}finally{stockBusyRef.current=false;}
-        if(stockAdsPendingRef.current){stockAdsPendingRef.current=false;await syncAds(null,{maintain:true});}
+            show('loading','수집한 재고 검증 및 공유 저장 중',90);
+            const runDate=await applyInventoryResults(check.queries,response);
+            saved=true;
+            show('done',check.queries.length+'개 상품을 '+runDate+' 열로 추가했습니다. 기존 기록은 유지했습니다.',100);
+        }catch(e){show('error','저장하지 않았습니다.',0,[String(e.message||e)]);}
+        finally{collecting=false;clearInterval(progressTimer);stockBusyRef.current=false;}
+        if(saved)await syncAds(null,{maintain:true});
     };
-
-    useEffect(()=>{if(stockRun.phase!=='login')return;const timer=setInterval(()=>{if(Date.now()-loginWaitRef.current>180000){setStockRun({phase:'error',message:'로그인 대기 시간이 지났습니다. 로그인 후 현재고 불러오기를 다시 눌러주세요.',details:[]});return;}handleStockFetch(true);},10000);return()=>clearInterval(timer);},[stockRun.phase]);
 
     const [showSourceHelp,setShowSourceHelp]=useState(false);
     const [showBridgeHelp,setShowBridgeHelp]=useState(false);
@@ -2268,7 +2311,7 @@ const handleLogin = async ev => {
                                 </div>
                             </section>}
 
-                            {stockRun.phase!=="idle"&&<div className={`rounded-2xl border p-4 text-sm font-bold ${stockRun.phase==="error"?"bg-red-50 border-red-200 text-red-800":stockRun.phase==="login"?"bg-amber-50 border-amber-200 text-amber-900":"bg-blue-50 border-blue-200 text-blue-900"}`}><div>{stockRun.message}</div>{stockRun.phase==="login"&&<button onClick={handleStockFetch} className="mt-2 px-3 py-1.5 rounded-lg bg-amber-600 text-white text-xs font-extrabold">재시도</button>}{stockRun.details.map((d,i)=><div key={i} className="mt-1 text-xs whitespace-pre-wrap">• {d}</div>)}{stockRun.phase==="error"&&<div className="mt-2 text-xs font-normal">확장 프로그램이 없으면 설치 후 이 페이지를 새로고침하세요. 로그인 정보나 비밀값은 이 페이지에 입력하지 않습니다.</div>}</div>}
+                            <StockProgress run={stockRun}/>
                             <div className="bg-white rounded-3xl shadow-sm border border-slate-100 flex-grow freeze-wrap">
                                 {filtRI.length===0?(
                                     <div className="py-16 text-center"><p className="text-slate-400 text-sm">해당 조건에 맞는 상품이 없습니다.</p>
