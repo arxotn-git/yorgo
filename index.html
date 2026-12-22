@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v122)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v123)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -129,8 +129,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 122;
-const APP_UPDATED_AT = "2026-12-18 15:47"; // 원본 엑셀 저장 용량 개선 V01
+const APP_VERSION = 123;
+const APP_UPDATED_AT = "2026-12-22 08:24"; // 원본 엑셀 저장 용량 개선 V01
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -560,7 +560,40 @@ const importRocketSheet=(sheet,styledSheet,theme,existingItems,existingDates)=>{
     if(!items.length)throw new Error('엑셀에 로켓배송 상품이 없습니다. 저장하지 않았습니다.');
     // Omitted products retain their history but never reappear during stock collection.
     existingItems.forEach(x=>{if(!matched.has(x))items.push(rememberStockMapping({...x,excelActive:false},resolveStockMapping(x,existingItems)));});
-    return {items,dates:sortInventoryDates([...existingDates,...p.parsedDates])};
+    return {items,dates:sortInventoryDates([...existingDates,...p.parsedDates]),parsedDates:p.parsedDates};
+};
+
+// Excel uploads may intentionally omit a date column. Compare calendar days
+// rather than the full run labels so deleting the first run of the last day works.
+const excelRemovedRocketDates=(existingDates,parsedDates,times,workbook)=>{
+    const dates=sortInventoryDates(parsedDates);
+    if(!dates.length)return [];
+    const present=new Set(dates),first=dates[0].slice(0,10),last=dates.at(-1).slice(0,10);
+    const exportedAt=workbook?.creator==='Yorgo'?Date.parse(workbook.created):NaN;
+    const fullExport=Number.isFinite(exportedAt);
+    const exportDay=fullExport?new Intl.DateTimeFormat('en-CA',{timeZone:'Asia/Seoul',year:'numeric',month:'2-digit',day:'2-digit'}).format(new Date(exportedAt)):null;
+    return sortInventoryDates(existingDates.filter(date=>{
+        if(present.has(date))return false;
+        const day=date.slice(0,10),savedAt=Date.parse(times?.[date]);
+        // Preserve new runs collected after the downloaded workbook was made.
+        if(fullExport&&(day>exportDay||(Number.isFinite(savedAt)&&savedAt>exportedAt)))return false;
+        return fullExport||(day>=first&&day<=last);
+    }));
+};
+const removeImportedRocketDates=(imported,times,removed)=>{
+    const omit=new Set(removed),nextTimes={...(times||{})};
+    removed.forEach(date=>delete nextTimes[date]);
+    return {dates:imported.dates.filter(date=>!omit.has(date)),times:nextTimes,items:imported.items.map(item=>{
+        const history={...(item.history||{})};
+        removed.forEach(date=>delete history[date]);
+        const next={...item,history};
+        if(item.excelDateStyles){
+            next.excelDateStyles={...item.excelDateStyles};
+            removed.forEach(date=>delete next.excelDateStyles[date]);
+            if(!Object.keys(next.excelDateStyles).length)delete next.excelDateStyles;
+        }
+        return next;
+    })};
 };
 
 const captureSheetLayout=(sheet,styled,theme,rocket=false)=>{
@@ -1969,7 +2002,7 @@ function App() {
                 if(typeof ExcelJS==='undefined')throw new Error('엑셀 기능을 불러오지 못했습니다. 새로고침해주세요.');
                 const styledBook=new ExcelJS.Workbook();await styledBook.xlsx.load(ev.target.result);
                 const theme=readExcelTheme(styledBook);
-                let source={RD:rDates,RI:rItems,DATES:dbDates,STOCK:dbStock,INC:dbInc,AORDER:aOrder};
+                let source={RD:rDates,RI:rItems,DATES:dbDates,STOCK:dbStock,INC:dbInc,AORDER:aOrder,stockRunTimes};
                 if(useFirebase){const snap=await db.doc('yomimon_dashboard/inventory_master').get({source:'server'});if(!snap.exists)throw new Error('클라우드 원본을 찾지 못했습니다.');source=await decodeInventoryDocument(snap.data());}
                 const baseRD=source.RD||[],baseRI=source.RI||[],baseAD=source.DATES||[],baseAS=source.STOCK||{},baseInc=source.INC||[],baseOrder=source.AORDER||[];
                 const wb=XLSX.read(ev.target.result,{type:'array',cellDates:true,cellStyles:true});
@@ -1984,7 +2017,14 @@ function App() {
                 let nAOrder=[...baseOrder];
 
                 if(!sRocket)throw new Error('로켓배송 시트가 없습니다.');
-                const imported=importRocketSheet(sRocket,styledBook.worksheets[0],theme,baseRI,baseRD);nRI=imported.items;nRD=imported.dates;
+                const imported=importRocketSheet(sRocket,styledBook.worksheets[0],theme,baseRI,baseRD);
+                const removed=excelRemovedRocketDates(baseRD,imported.parsedDates,source.stockRunTimes,styledBook);
+                if(removed.length){
+                    const list=removed.slice(0,20).map(date=>date+(stockRunTime(source.stockRunTimes?.[date])?' · '+stockRunTime(source.stockRunTimes[date]):'')).join('\n');
+                    if(!window.confirm('엑셀에 없는 재고 기록 '+removed.length+'개를 공유 자료에서 삭제합니다.\n\n'+list+(removed.length>20?'\n외 '+(removed.length-20)+'개':'')+'\n\n해당 열의 모든 상품 수량과 집계 시간이 삭제됩니다. 계속할까요?')){notify('엑셀 업로드를 취소했습니다. 기존 자료는 유지됩니다.');return;}
+                }
+                const reconciled=removeImportedRocketDates(imported,source.stockRunTimes,removed);
+                nRI=reconciled.items;nRD=reconciled.dates;
 
                 if(sArgo){
                     let p=parseSheetWithTimeline(sArgo,3); 
@@ -2087,15 +2127,15 @@ function App() {
                     await db.runTransaction(async tx=>{
                         const live=await tx.get(ref);if(!live.exists)throw new Error('클라우드 원본이 없습니다.');const liveData=live.data();
                         if((liveData.updatedAt?.toMillis()||0)!==(source.updatedAt?.toMillis()||0))throw new Error('분석 중 다른 곳에서 데이터가 변경됐습니다. 엑셀을 다시 올려주세요.');
-                        await writeInventoryDocument(tx,ref,source,patch,true);
+                        await writeInventoryDocument(tx,ref,source,patch,true,{stockRunTimes:reconciled.times});
                     });
                 }else{
                     const now=new Date();setLastSyncedAt(now);
-                    try{localStorage.setItem(LS_KEY,JSON.stringify({...source,...patch,rocketUpdatedAt:now.toISOString()}));}catch(e){throw new Error('로컬 저장 공간이 부족합니다.');}
+                    try{localStorage.setItem(LS_KEY,JSON.stringify({...source,...patch,stockRunTimes:reconciled.times,rocketUpdatedAt:now.toISOString()}));}catch(e){throw new Error('로컬 저장 공간이 부족합니다.');}
                 }
-                setDbDates(nAD);setDbStock(nAS);setDbInc(nInc);setRDates(nRD);setRItems(nRI);setAOrder(nAOrder);
+                setDbDates(nAD);setDbStock(nAS);setDbInc(nInc);setRDates(nRD);setRItems(nRI);setAOrder(nAOrder);setStockRunTimes(reconciled.times);
                 if(nRD.length){setRY(nRD[nRD.length-1].slice(0,4));setRM(nRD[nRD.length-1].slice(5,7));}
-                notify('엑셀의 상품 순서·색상·수량으로 저장했습니다. 기존 이력은 보존했습니다.');
+                notify(removed.length?'엑셀로 저장했습니다. 삭제한 재고 기록 '+removed.length+'개를 반영했습니다.':'엑셀의 상품 순서·색상·수량으로 저장했습니다. 기존 이력은 보존했습니다.');
             }catch(err){console.error(err);setDbSync("엑셀 저장 실패");notify(`엑셀 저장 실패: ${err.message||err}`,"err");}finally{excelBusyRef.current=false;setExcelBusy(false);}
         };
         reader.onerror=()=>{excelBusyRef.current=false;setExcelBusy(false);notify("엑셀 파일을 읽지 못했습니다.","err");};
