@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v126)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v127)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -129,7 +129,7 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 126;
+const APP_VERSION = 127;
 const APP_UPDATED_AT = "2026-12-22 09:15"; // 원본 엑셀 저장 용량 개선 V01
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
@@ -1237,7 +1237,7 @@ const adsBuildResultWorkbook=({rows,columns,range,source,conversionMode,mode,que
 };
 
 function MainViewSwitch({view,onChange}){
- return <nav aria-label="주요 화면" className="main-view-switch">{[['rocket','🚀 재고 현황'],['ads','📊 광고 현황']].map(([key,label])=><button type="button" key={key} aria-pressed={view===key} onClick={()=>onChange(key)}>{label}</button>)}</nav>;
+ return <nav aria-label="주요 화면" className="main-view-switch">{[['rocket','🚀 재고 현황'],['ads','📊 광고 현황'],['inbound','재고 미반영']].map(([key,label])=><button type="button" key={key} aria-pressed={view===key} onClick={()=>onChange(key)}>{label}</button>)}</nav>;
 }
 
 function AdsPanel({days,conversionDays,billingDays,busy,status,job,onSync,onCancel,onReportImport,onBillingImport,failedFile=null,collector={status:"checking"}}){
@@ -1328,7 +1328,7 @@ const inboundDate=v=>{
  return day+(m[4]?' '+m[4].padStart(2,'0')+':'+m[5]+':'+(m[6]||'00'):'');
 };
 const inboundFields={
- po:{po:['발주번호','발주서번호','po번호','purchaseordernumber','poid','번호'],close:['입고종료','입고종료일','입고종료일시','입고종료일자','입고완료일','입고완료일시','입고완료일자','종료','종료일','종료일시'],qty:['입고수량','수량입고','실입고수량','입고완료수량','입고'],name:['첫sku명','sku명','상품명','품명'],sku:['skuid','sku번호','sku','상품코드'],status:['발주상태','상태','발주현황'],center:['납품센터실입고지','납품센터','물류센터','발주센터']},
+ po:{po:['발주번호','발주서번호','po번호','purchaseordernumber','poid','번호'],close:['입고종료','입고종료일','입고종료일시','입고종료일자','입고완료일','입고완료일시','입고완료일자','종료','종료일','종료일시'],qty:['입고수량','수량입고','실입고수량','입고완료수량','입고'],name:['첫sku명','sku명','상품명','품명'],sku:['skuid','sku번호','sku','상품코드'],status:['발주상태','상태','발주현황'],center:['납품센터실입고지','납품센터','물류센터','발주센터'],start:['입고시작일','입고시작','입고시작일시','시작']},
  receipt:{po:['발주번호','발주서번호','발주반출번호','번호','po번호'],date:['입고반출시각','입고반출일자','입고반출일','입고반출일시','입고일자','입고일','입고일시'],qty:['수량','입고수량','실입고수량'],sku:['sku번호','skuid','sku','상품코드'],name:['sku명','상품명','품명'],type:['구분','유형','입고반출구분'],center:['물류센터','납품센터','센터']}
 };
 const inboundFindHeader=(matrix,kind)=>{
@@ -1355,7 +1355,7 @@ const parseInboundMatrix=(matrix,kind)=>{
    if(/취소/.test(status)||!inboundText(get('close'))||inboundText(get('close'))==='-'){skipped++;continue;}
    if(!close||qty==null)throw Error((n+1)+'행 입고 종료일 또는 입고수량을 확인해주세요.');
    if(qty===0){skipped++;continue;}
-   rows.push({po:id,qty,close,sku,name,center});
+   rows.push({po:id,qty,close,sku,name,center,start:inboundDate(get('start'))});
   }else{
    const type=inboundText(get('type'));
    if(type&&/반출|반품/.test(type)){skipped++;continue;}
@@ -1453,7 +1453,7 @@ const inboundCompare=(orders,receipts,items,dates,times,adIndex=new Map())=>{
  }
  return out.sort((a,b)=>(b.close||b.detail.at(-1)?.date||'').localeCompare(a.close||a.detail.at(-1)?.date||'')||a.id.localeCompare(b.id));
 };
-function InboundReview({items,dates,times,conversionDays}){
+function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
  const [data,setData]=useState(()=>{try{const v=JSON.parse(localStorage.getItem(INBOUND_CACHE_KEY)||'{}');return {po:v.po||null,receipt:v.receipt||null};}catch{return {po:null,receipt:null};}});
  const [from,setFrom]=useState(()=>adsDayOffset(todayKst(),-59)),[to,setTo]=useState(todayKst),[basis,setBasis]=useState('close'),[filter,setFilter]=useState('all'),[query,setQuery]=useState('');
  const [paste,setPaste]=useState(null),[pasteText,setPasteText]=useState(''),[busy,setBusy]=useState(false),[message,setMessage]=useState('');
@@ -1461,6 +1461,50 @@ function InboundReview({items,dates,times,conversionDays}){
   const next={...data,[kind]:{...parsed,name,at:new Date().toISOString()}};
   setData(next);try{localStorage.setItem(INBOUND_CACHE_KEY,JSON.stringify(next));}catch{setMessage('브라우저 보관 공간이 부족합니다. 이번 화면에서만 확인할 수 있습니다.');return;}
   setMessage((kind==='po'?'발주 리스트':'입고 상세내역')+' '+parsed.rows.length.toLocaleString()+'건 읽기 완료'+(parsed.skipped?' · 완료 전/반출 등 '+parsed.skipped+'건 제외':''));
+ };
+ const collectingRef=useRef(false);
+ const [autoStage,setAutoStage]=useState('');
+ const collectAuto=async(mode='auto')=>{
+  if(collectingRef.current||busy||otherBusy)return;
+  if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to){setMessage('조회 시작일과 종료일을 확인해주세요.');return;}
+  if(to>todayKst()){setMessage('종료일은 오늘까지 선택해주세요.');return;}
+  collectingRef.current=true;setBusy(true);setMessage('');
+  try{
+   const ping=await bridge('YORGO_STOCK_PING',[],7000);
+   if(!ping.ok||!ping.inboundCollector)throw Error('V127 Chrome 보조 기능 설치가 필요합니다. 확장 프로그램 파일 3개를 교체하고 확장 프로그램 및 웹페이지를 새로고침하세요.');
+   const pull=async(kind,start,end)=>{
+    const parsed={rows:[],skipped:0,sourceCount:0};
+    const ranges=[];
+    if(mode==='visible')ranges.push([start,end]);
+    else for(let cur=start;cur<=end;){const last=adsDayOffset(cur,29)>end?end:adsDayOffset(cur,29);ranges.push([cur,last]);cur=adsDayOffset(last,1);if(ranges.length>36)throw Error('조회 기간이 너무 깁니다. 90일 단위로 나눠주세요.');}
+    for(let i=0;i<ranges.length;i++){
+     const [a,b]=ranges[i];setAutoStage((kind==='po'?'발주 리스트':'입고 상세내역')+' 수집 중 · '+(i+1)+'/'+ranges.length+' ('+a+' ~ '+b+')');
+     const response=await bridge('YORGO_INBOUND_FETCH',[kind,a,b,mode],260000);
+     if(!response.ok||!Array.isArray(response.matrix)||!Number.isSafeInteger(response.total)||response.total!==response.matrix.length-1)throw Error(response.message||('조회 실패: '+response.status));
+     if(response.from>a||response.to<b)throw Error('자료의 검색 기간이 조회 조건과 맞지 않습니다.');
+     if(mode==='auto'&&(response.from!==a||response.to!==b))throw Error('쿠팡에 설정한 조회 기간이 변경됐습니다.');
+     // Canonical matrix is validated with the same parser as existing Excel imports.
+     const part=parseInboundMatrix(response.matrix,kind);
+     if(part.rows.length+part.skipped!==response.total)throw Error('원본 행 수와 분석 행 수가 일치하지 않습니다.');
+     parsed.rows.push(...part.rows);parsed.skipped+=part.skipped;parsed.sourceCount+=response.total;
+    }
+    return parsed;
+   };
+   // For receipt-date view include prior purchase orders, but keep the selected display period.
+   const poFrom=basis==='receipt'?adsDayOffset(from,-30):from;
+   const po=await pull('po',poFrom,to);
+   const earliest=po.rows.map(r=>r.start?.slice(0,10)).filter(Boolean).sort()[0];
+   const fallback=adsDayOffset(poFrom,-30),receiptFrom=earliest&&earliest<fallback?earliest:fallback;
+   const receipt=await pull('receipt',receiptFrom,to);
+   const at=new Date().toISOString(),next={
+    po:{...po,at,name:'쿠팡 자동 수집',from:poFrom,to},
+    receipt:{...receipt,at,name:'쿠팡 자동 수집',from:receiptFrom,to}
+   };
+   // Replace both inputs only after every requested range has been validated.
+   localStorage.setItem(INBOUND_CACHE_KEY,JSON.stringify(next));setData(next);
+   setMessage('수집 완료 · 발주 '+po.rows.length.toLocaleString()+'행 / 입고 '+receipt.rows.length.toLocaleString()+'행 (제외 '+(po.skipped+receipt.skipped).toLocaleString()+'행).');
+  }catch(e){setMessage('자동 수집 중단: '+e.message+' 기존 자료는 유지했습니다.');}
+  finally{setAutoStage('');collectingRef.current=false;setBusy(false);}
  };
  const fromBook=(book,kind)=>{
   let error;for(const name of book.SheetNames){try{return parseInboundMatrix(XLSX.utils.sheet_to_json(book.Sheets[name],{header:1,raw:true,defval:''}),kind);}catch(e){error=e;}}
@@ -1490,11 +1534,12 @@ function InboundReview({items,dates,times,conversionDays}){
  const sources=[['po','① 발주 리스트','https://supplier.coupang.com/po-web/purchase/order/list','입고 종료일과 입고수량이 포함된 완료 발주 자료'],['receipt','② 입고 상세내역','https://supplier.coupang.com/scm/receive/detail','입고/반출일자·발주번호·SKU 번호·수량 포함 자료']];
  return <section className="w-full px-6 md:px-10 py-6 bg-slate-50 space-y-5">
   <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3"><h2 className="text-xl font-extrabold">📦 재고 미반영 점검</h2><p className="text-sm text-slate-600">발주번호별 실제 입고 수량과 재고 변동을 대조하고 광고 직접 판매수량으로 보조 추정합니다.</p><div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">표시 결과는 추정입니다. 매일 첫 재고 집계와 최근 당일 집계를 비교하며, 로켓 광고 직접 전환(14일 기여 기준)을 날짜 단위 참고치로 더합니다. 광고 수량에는 실제 판매 시점 차이가 있고 자연 판매·반출은 알 수 없습니다. 같은 SKU의 여러 발주는 오래된 입고부터 임시 배분하고 겹침으로 표시합니다.</div>
+  <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2"><div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||otherBusy} onClick={()=>collectAuto('auto')} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 font-extrabold">{autoStage||'쿠팡 발주·입고 자동 수집'}</button><button type="button" disabled={busy||otherBusy} onClick={()=>collectAuto('visible')} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold">검색된 자료 가져오기</button><span className="text-xs font-bold text-slate-700">조회 기간: {from} ~ {to}</span></div><p className="text-xs text-slate-600">아래 날짜를 설정하고 자동 수집을 누르면 Chrome 보조 기능에서 서플라이어 허브 발주 리스트와 입고 상세내역을 읽습니다. 엑셀 업로드가 필요 없습니다. 날짜 설정이나 전체 건수 검증이 불가능하면 기존 자료를 보존합니다.</p><p className="text-xs text-slate-600">자동 검색이 막히면 아래 쿠팡 열기 링크에서 발주 리스트의 입고 종료일 기준과 입고 상세내역 기간을 검색 후 ‘검색된 자료 가져오기’를 이용할 수 있습니다. 입고 검색은 분할 입고 확인을 위해 시작일보다 앞선 기간까지 필요합니다.</p></div>
   <div className="grid gap-3 md:grid-cols-2">{sources.map(([kind,label,url,hint])=><div key={kind} className="rounded-xl border border-slate-200 p-4 space-y-2"><div className="flex items-center justify-between gap-2"><b>{label}</b><a href={url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-700 underline">쿠팡 열기 ↗</a></div><p className="text-xs text-slate-500">{hint}</p><div className="flex flex-wrap gap-2"><label className="cursor-pointer rounded-lg bg-blue-600 text-white px-3 py-2 text-xs font-bold">엑셀 불러오기<input type="file" accept=".xlsx,.xls,.csv,.tsv" disabled={busy} className="sr-only" onChange={e=>{const f=e.target.files[0];e.target.value='';importFile(kind,f);}}/></label><button disabled={busy} onClick={()=>{setPaste(kind);setPasteText('');}} className="rounded-lg border px-3 py-2 text-xs font-bold">표 붙여넣기</button></div><p className="text-xs text-slate-600">{data[kind]?data[kind].name+' · '+fmt(data[kind].rows.length)+'건 · '+new Date(data[kind].at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'아직 가져온 자료가 없습니다.'}</p></div>)}</div>
   {paste&&<div className="rounded-xl border p-3 space-y-2"><b className="text-sm">{paste==='po'?'발주 리스트':'입고 상세내역'} 표 붙여넣기</b><textarea rows={5} className="block w-full border rounded-lg p-2 text-sm" placeholder="열 제목과 데이터 행을 포함하여 복사해주세요." value={pasteText} onChange={e=>setPasteText(e.target.value)}/><button disabled={!pasteText.trim()} onClick={importPaste} className="bg-blue-600 text-white rounded-lg px-3 py-2 text-xs font-bold">자료 반영</button><button onClick={()=>setPaste(null)} className="ml-2 px-3 py-2 text-xs">닫기</button></div>}
   {message&&<p role="status" className="text-sm text-slate-700">{message}</p>}
   <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><div><b className="text-sm text-blue-900">③ 광고 판매량 자동 연동</b><p className="text-xs text-slate-600 mt-1">수집 완료 {fmt(Object.values(conversionDays||{}).filter(d=>d?.complete).length)}일 · 로켓 캠페인 {fmt(catalog.length)}개 중 SKU 연결 {fmt(catalog.filter(c=>c.sku).length)}개</p></div><button type="button" onClick={()=>setShowMapping(v=>!v)} className="rounded-lg bg-white border border-blue-200 text-blue-800 px-3 py-2 text-xs font-bold">{showMapping?'광고 연결 접기':'광고 연결 확인 / 설정'}</button></div><p className="text-xs text-slate-600">이름이 정확히 일치하는 단일 SKU는 자동 연결됩니다. 복수 상품 캠페인·간접 전환·윙 광고는 보정에서 제외합니다. 광고 자료가 없는 기간은 0으로 처리하지 않습니다.</p>{showMapping&&<div className="bg-white rounded-lg border p-3 space-y-2"><p className="text-xs text-orange-800">단일 SKU만 광고하는 캠페인임을 확인한 경우에만 직접 연결하세요. 복수 상품 캠페인은 미연결로 유지하세요.</p><div className="max-h-72 overflow-auto"><table className="w-full text-xs"><thead className="bg-slate-100"><tr><th className="p-2 text-left">로켓 캠페인</th><th className="p-2 text-right">기간 직접 판매*</th><th className="p-2 text-left">연결할 SKU</th></tr></thead><tbody>{catalog.map(c=>{const days=Object.entries(conversionDays||{}).filter(([date,d])=>date>=from&&date<=to&&d?.complete);const units=days.flatMap(([,d])=>d.rows||[]).filter(r=>r.name===c.name&&r.supplier===true).reduce((n,r)=>n+(r.direct?.units||0),0);return <tr key={c.name} className="border-t"><td className="p-2">{c.name}</td><td className="p-2 text-right">{days.length?fmt(units):'—'}</td><td className="p-2"><select aria-label={c.name+' SKU 연결'} className="border rounded p-1 max-w-full" value={c.manual?(c.sku||''):'auto'} onChange={e=>setCampaign(c.name,e.target.value)}><option value="auto">자동 ({c.manual?'자동 재검토':c.sku?'SKU '+c.sku:'미연결'})</option><option value="">미연결 / 복수 상품</option>{items.filter(i=>i.excelActive!==false&&/^\d+$/.test(String(i.skuId||''))).map(i=><option key={stockItemKey(i)} value={String(i.skuId)}>{i.name} / {i.option} · {i.skuId}</option>)}</select></td></tr>;})}</tbody></table>{!catalog.length&&<p className="p-3 text-slate-500">광고 현황에 저장된 로켓 자료가 없습니다.</p>}</div><p className="text-xs text-slate-500">* 수집된 날짜의 합계만 표시. 실제 주문일 기준 판매량이 아닙니다.</p></div>}</div>
-  <p className="text-xs text-slate-500">자료는 현재 브라우저에 보관되며 새로 불러오면 해당 자료를 교체합니다. 조회 누락을 방지하려면 발주 종료일부터 오늘까지의 입고 상세내역 전체를 가져오세요. 쿠팡 원본 및 공유 재고 수량을 변경하지 않습니다.</p></div>
+  <p className="text-xs text-slate-500">자동 수집한 두 자료는 현재 브라우저에 보관되며 검증 완료 시 함께 교체합니다. 조회 누락을 방지하려면 발주 종료일부터 오늘까지의 입고 상세내역 전체를 가져오세요. 쿠팡 원본 및 공유 재고 수량을 변경하지 않습니다.</p></div>
   <div className="bg-white border rounded-2xl p-4 space-y-4"><div className="flex flex-wrap items-center gap-2 text-sm"><select value={basis} onChange={e=>setBasis(e.target.value)} className="border rounded-lg px-3 py-2"><option value="close">발주 입고 종료일 기준</option><option value="receipt">실제 입고일 기준</option></select><input aria-label="시작일" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="border rounded-lg p-2"/><span>~</span><input aria-label="종료일" type="date" value={to} onChange={e=>setTo(e.target.value)} className="border rounded-lg p-2"/>{[30,60,90].map(n=><button key={n} onClick={()=>{setFrom(adsDayOffset(todayKst(),1-n));setTo(todayKst());}} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold">{n}일</button>)}<input placeholder="상품명, 발주번호, SKU 검색" value={query} onChange={e=>setQuery(e.target.value)} className="border rounded-lg p-2 flex-1 min-w-[180px]"/><select value={filter} onChange={e=>setFilter(e.target.value)} className="border rounded-lg p-2"><option value="all">전체 건</option><option value="attention">미반영·추가 확인 후보</option>{Object.entries(inboundLabels).map(([key,[label]])=><option key={key} value={key}>{label}</option>)}</select></div>
   <div className="grid grid-cols-2 md:grid-cols-4 xl:grid-cols-7 gap-2 text-sm">{[['all','조회 발주',scoped.length,'bg-slate-50 text-slate-700'],...Object.entries(inboundLabels).map(([key,[label,css]])=>[key,label,scoped.filter(r=>r.classification===key).length,css])].map(([key,label,n,css])=><button type="button" key={key} onClick={()=>setFilter(key)} className={'text-left rounded-xl p-3 '+css+(filter===key?' ring-2 ring-blue-500':'')}><p className="text-xs font-bold">{label}</p><b className="text-xl">{fmt(n)}</b></button>)}</div>
   {(!data.po||!data.receipt)&&<p role="note" className="text-sm text-amber-800">두 자료를 모두 가져온 후 비교해주세요. 자료가 없거나 조회 범위에서 빠진 건은 미입고로 확정할 수 없습니다.</p>}
@@ -2464,7 +2509,7 @@ const handleLogin = async ev => {
                     </div>
                     
                     <MainViewSwitch view={view} onChange={changeView}/>
-                    <button type="button" aria-pressed={view==='inbound'} onClick={()=>changeView('inbound')} className={`inline-flex items-center px-4 py-2 rounded-xl text-sm font-extrabold border transition-colors ${view==='inbound'?'bg-white text-slate-900 border-white':'bg-slate-800/70 border-slate-500 text-white hover:bg-slate-700'}`}>재고 미반영</button>
+
                     <div className="ml-auto flex items-center gap-2">
                         <button type="button" onClick={()=>handleStockFetch(false)} disabled={inventoryLoad.phase==='loading'||adsBusy||excelBusy||stockRun.phase==='loading'||stockRun.phase==='login'} className="inline-flex items-center px-4 py-2 bg-blue-600 hover:bg-blue-500 disabled:opacity-50 text-white text-sm font-extrabold rounded-xl transition-all shadow-md active:scale-95">{inventoryLoad.phase==='loading'?'자료 불러오는 중…':adsBusy?'광고 수집 중...':stockRun.phase==='loading'?'재고 확인 중...':stockRun.phase==='login'?'쿠팡 로그인 대기 중...':'현재고 불러오기'}</button>
                         <a href="https://arxotn-git.github.io/receiving/receiving_index.html" 
@@ -2497,7 +2542,7 @@ const handleLogin = async ev => {
 
             </header>
             <div className="dashboard-pane" hidden={view!=='ads'}><AdsPanel days={adsDays} conversionDays={adConversionDays} billingDays={adBillingDays} busy={adsBusy} status={adsStatus} job={adsJob} onSync={syncAds} onCancel={cancelAds} onReportImport={importConversionReport} onBillingImport={importBillingReport} failedFile={adsFailedFile} collector={adsCollector}/></div>
-            <div className="dashboard-pane" hidden={view!=='inbound'}><InboundReview items={rItems} dates={rDates} times={stockRunTimes} conversionDays={adConversionDays}/></div>
+            <div className="dashboard-pane" hidden={view!=='inbound'}><InboundReview items={rItems} dates={rDates} times={stockRunTimes} conversionDays={adConversionDays} bridge={bridgeRequest} otherBusy={adsBusy||excelBusy||stockRun.phase==='loading'||stockRun.phase==='login'}/></div>
             {view!=='ads'&&adsStatus&&<p className="mx-10 mt-3 text-sm text-blue-700">{adsStatus}</p>}
 
             {notif && (
