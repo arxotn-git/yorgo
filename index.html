@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v138)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v139)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -129,8 +129,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 138;
-const APP_UPDATED_AT = "2026-12-23 11:13"; // 입고 상세내역 일자 명칭 변경 V138
+const APP_VERSION = 139;
+const APP_UPDATED_AT = "2026-12-23 12:08"; // 재고 증가 시점 우선 대조 V139
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -1441,36 +1441,55 @@ const inboundAdIndex=(catalog,conversionDays)=>{
  return bySku;
 };
 const inboundSnapshotTime=(date,times)=>{const v=times?.[date];return v?Date.parse(v):NaN;};
-const inboundReceiptTime=r=>r.last&&r.last.length>10?Date.parse(r.last.replace(' ','T')+'+09:00'):NaN;
-const inboundEligible=(r,p)=>{const t=inboundReceiptTime(r);return r.date<p.day||(r.date===p.day&&Number.isFinite(t)&&Number.isFinite(p.time)&&t<=p.time);};
+// Compare every manual stock observation, and prioritize receipt records close to the observed increase.
+const inboundLineTime=r=>r.date&&r.date.length>10?Date.parse(r.date.replace(' ','T')+'+09:00'):NaN;
+const inboundLineEligible=(r,p)=>r.date.slice(0,10)<p.day||(r.date.slice(0,10)===p.day&&(!Number.isFinite(inboundLineTime(r))||!Number.isFinite(p.time)||inboundLineTime(r)<=p.time));
+const inboundAvailable=(s,p)=>s.lines.reduce((n,r)=>n+(inboundLineEligible(r,p)?r.qty:0),0);
+const inboundNearMatch=s=>s.raw>0&&s.raw>=Math.ceil(s.qty*0.8);
 const inboundTrack=(receipts,items,dates,times,adIndex)=>{
  const tracks=new Map();
- // Separate receipts by PO, SKU and date; quantities are allocated once across all POs.
- const groups=[...inboundGroup(receipts,r=>r.po).values()].flatMap(inboundReceiptDays);
- const bySku=inboundGroup(groups,r=>r.sku);
- for(const [sku,list] of bySku){
-  const sorted=list.sort((a,b)=>a.last.localeCompare(b.last)||a.po.localeCompare(b.po));
-  const states=sorted.map(r=>({...r,raw:0,adjusted:0,ads:0,adDays:0,missingAdDays:0,compared:0,conflict:false,baseline:false,gap:false,latest:null,lastSeen:null,events:[]}));
+ const groups=[...inboundGroup(receipts,r=>r.po+'|'+r.sku+'|'+r.date.slice(0,10)).values()].map(lines=>({...inboundReceiptDays(lines)[0],lines}));
+ for(const [sku,list] of inboundGroup(groups,r=>r.sku)){
+  const states=list.sort((a,b)=>a.last.localeCompare(b.last)||a.po.localeCompare(b.po)).map(r=>({...r,raw:0,adjusted:0,ads:0,adDays:0,missingAdDays:0,compared:0,conflict:false,baseline:false,gap:false,shared:false,near:false,latest:null,lastSeen:null,events:[],ambiguousEvents:[]}));
   for(const s of states)tracks.set(s.po+'|'+sku+'|'+s.date,s);
   const matches=items.filter(i=>String(i.skuId||'')===sku&&i.excelActive!==false);if(matches.length!==1)continue;
   const history=matches[0].history||{},all=sortInventoryDates(dates).filter(d=>Number.isSafeInteger(history[d])&&history[d]>=0).map(date=>({date,day:date.slice(0,10),time:inboundSnapshotTime(date,times),qty:history[date]}));
-  const first=[...inboundGroup(all,p=>p.day).values()].map(g=>g[0]);const last=all.at(-1);if(last&&first.at(-1)!==last)first.push(last);
-  if(!first.length)continue;
-  for(const s of states)s.baseline=inboundEligible(s,first[0]);
+  if(!all.length)continue;
+  for(const s of states)s.baseline=inboundAvailable(s,all[0])>0;
   const adDays=adIndex.get(sku);
-  for(let i=1;i<first.length;i++){
-   const prev=first[i-1],next=first[i],pending=states.filter(s=>s.raw+s.adjusted<s.qty&&inboundEligible(s,next));if(!pending.length)continue;
-   const span=inboundDelay(prev.day,next.day),delta=next.qty-prev.qty;
+  for(let i=1;i<all.length;i++){
+   const prev=all[i-1],next=all[i],span=inboundDelay(prev.day,next.day),delta=next.qty-prev.qty;
+   const remaining=s=>Math.max(0,inboundAvailable(s,next)-s.raw-s.adjusted);
+   const pending=states.filter(s=>remaining(s)>0);if(!pending.length)continue;
    const calendar=[];for(let j=0;j<span;j++)calendar.push(adsDayOffset(prev.day,j));
    const covered=calendar.filter(d=>adDays?.has(d)),ad=covered.reduce((n,d)=>n+adDays.get(d),0);
-   const useAd=span>0&&covered.length===calendar.length&&pending.every(s=>inboundEligible(s,prev));
+   // Only use daily advertising totals as a weak adjustment when the full comparison
+   // is between first observations on different days; never reuse the same day intraday.
+   const prevFirst=i===1||all[i-2].day!==prev.day;
+   const useAd=span>0&&prevFirst&&covered.length===calendar.length&&pending.every(s=>inboundAvailable(s,prev)>=inboundAvailable(s,next));
    const raw=Math.max(0,delta),extra=useAd?Math.max(0,delta+ad)-raw:0;
-   const competing=new Set(pending.map(s=>s.po)).size>1;
-   for(const s of pending){s.compared++;s.lastSeen=next.day;s.gap||=span>1;s.conflict||=competing;s.adDays+=covered.length;s.missingAdDays+=calendar.length-covered.length;if(useAd)s.ads+=ad;}
-   let rawLeft=raw,extraLeft=extra;for(const s of pending){
-    const rawCredit=Math.min(rawLeft,s.qty-s.raw-s.adjusted);s.raw+=rawCredit;rawLeft-=rawCredit;
-    const adCredit=Math.min(extraLeft,s.qty-s.raw-s.adjusted);s.adjusted+=adCredit;extraLeft-=adCredit;
-    if(rawCredit||adCredit){s.latest=next.date;s.events.push({date:next.date,time:stockRunTime(times?.[next.date]),before:prev.qty,after:next.qty,delta,raw:rawCredit,adjusted:adCredit,ad:useAd?ad:null});}
+   for(const s of pending){s.compared++;s.lastSeen=next.day;s.gap||=span>1;s.adDays+=covered.length;s.missingAdDays+=calendar.length-covered.length;if(useAd)s.ads+=ad;}
+   if(!raw&&!extra)continue;
+   // Newly recorded receipts within the observation interval are the best candidates;
+   // then receipts within one day, then older unresolved receipts. Never FIFO across dates.
+   const fresh=pending.filter(s=>inboundAvailable(s,next)>inboundAvailable(s,prev));
+   const near=pending.filter(s=>inboundDelay(s.date,next.day)<=1);
+   const candidates=fresh.length?fresh:near.length?near:pending;
+   const event={date:next.date,time:stockRunTime(times?.[next.date]),before:prev.qty,after:next.qty,delta,ad:useAd?ad:null};
+   const competing=new Set(candidates.map(s=>s.po)).size>1;
+   const target=candidates.reduce((n,s)=>n+remaining(s),0);
+   // If several plausible POs compete for an insufficient increase, do not invent a split.
+   if(competing&&raw<target){
+    for(const s of pending){s.conflict=true;s.ambiguousEvents.push({...event,reason:'같은 시기에 여러 발주가 있어 증가량 배분 불가'});}continue;
+   }
+   for(const s of pending.filter(s=>!candidates.includes(s))){
+    s.conflict=true;s.ambiguousEvents.push({...event,reason:'입고일과 가까운 발주를 우선 비교'});
+   }
+   let rawLeft=raw,extraLeft=extra;
+   for(const s of candidates){
+    const rawCredit=Math.min(rawLeft,remaining(s));s.raw+=rawCredit;rawLeft-=rawCredit;
+    const adCredit=Math.min(extraLeft,remaining(s));s.adjusted+=adCredit;extraLeft-=adCredit;
+    if(rawCredit||adCredit){s.shared||=competing;s.near||=inboundDelay(s.date,next.day)<=1;s.latest=next.date;s.events.push({...event,raw:rawCredit,adjusted:adCredit});}
    }
   }
  }
@@ -1478,9 +1497,13 @@ const inboundTrack=(receipts,items,dates,times,adIndex)=>{
 };
 const inboundClassify=(status,detail)=>{
  if(status!=='입고 상세 일치'||!detail.length)return 'unknown';
- if(detail.some(d=>d.evidence.conflict))return 'conflict';
+ // A near-complete observed increase is useful despite unknown sales between manual reads.
+ // Only a date-near match can override older competing receipt history.
+ const strong=d=>d.evidence.raw>=d.qty||(!d.evidence.baseline&&inboundNearMatch({...d.evidence,qty:d.qty})&&d.evidence.near);
+ if(detail.every(strong))return detail.some(d=>d.evidence.shared||d.evidence.gap||d.evidence.baseline)?'estimated':'likely';
+ if(detail.some(d=>d.evidence.conflict&&!strong(d)))return 'conflict';
  if(detail.some(d=>d.evidence.baseline||!d.evidence.compared))return 'unknown';
- if(detail.every(d=>d.evidence.raw+d.evidence.adjusted>=d.qty))return detail.some(d=>d.evidence.adjusted||d.evidence.gap)?'estimated':'likely';
+ if(detail.every(d=>d.evidence.raw+d.evidence.adjusted>=d.qty))return 'estimated';
  if(detail.some(d=>d.evidence.raw+d.evidence.adjusted>0))return 'partial';
  if(detail.every(d=>d.evidence.compared>=2&&inboundDelay(d.date,d.evidence.lastSeen)>=3))return 'missing';
  return 'unknown';
@@ -1609,7 +1632,7 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
    return 'stockestimate';
  };
  const suspect=r=>stockStatus(r)==='stocksuspect'||(['입고 상세 미확인','일부 입고 확인'].includes(r.status)&&!!data.receipt?.from&&!!r.close&&r.close.slice(0,10)>=data.receipt.from&&r.close.slice(0,10)<=data.receipt.to);
- const filterMatches=(r,key)=>key==='all'||(key==='suspect'?suspect(r):key==='receiptreview'?receiptStatus(r)!=='receiptmatch':key.startsWith('receipt')?receiptStatus(r)===key:key.startsWith('stock')?stockStatus(r)===key:key==='attention'?r.attention:r.classification===key);
+ const filterMatches=(r,key)=>key==='all'||(key==='suspect'?suspect(r):key==='receiptreview'?receiptStatus(r)!=='receiptmatch':key.startsWith('receipt')?receiptStatus(r)===key:key==='stockestimate'?r.detail.length>0&&[...inboundGroup(r.detail,d=>d.sku).values()].some(d=>['likely','estimated'].includes(skuClass(r,d))):key==='stockunknown'?r.detail.length===0||[...inboundGroup(r.detail,d=>d.sku).values()].some(d=>['conflict','unknown'].includes(skuClass(r,d))):key.startsWith('stock')?stockStatus(r)===key:key==='attention'?r.attention:r.classification===key);
  const rows=scoped.filter(r=>filterMatches(r,filter)&&(r.id+' '+r.names+' '+r.detail.map(d=>d.sku).join(' ')+' '+r.orders.map(d=>d.sku||'').join(' ')).toLowerCase().includes(query.toLowerCase()));
  const centerName=r=>{
    const unique=values=>[...new Set(values.flatMap(v=>String(v||'').split(',')).map(v=>v.trim()).filter(Boolean))];
@@ -1632,7 +1655,7 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
     return {sku,name,detail,qty,raw,adjusted,expected:known?orders[0].qty:null,evidenceOK,conflict,candidateDates,classification:skuClass(r,detail)};
    });
  };
- const reason=(r,v)=>r.status!=='입고 상세 일치'?r.status:v.conflict?'같은 상품의 다른 발주와 구분할 수 없습니다.':!v.evidenceOK?'비교할 재고 기록이 부족합니다.':v.classification==='unknown'?'아직 반영을 판단할 근거가 부족합니다.':v.classification==='missing'?'관측 기간에 배분할 재고 증가가 확인되지 않았습니다.':v.classification==='partial'?'입고 기록 수량 중 일부만 추정됩니다.':'재고 변동 및 광고 판매 자료에 따른 추정입니다.';
+ const reason=(r,v)=>r.status!=='입고 상세 일치'?r.status:['likely','estimated'].includes(v.classification)?'입고 기록과 가까운 재고 증가 또는 누적 증가를 확인했습니다. 수동 수집 사이 판매가 발생할 수 있어 정확한 반영량은 확정할 수 없습니다.':v.classification==='conflict'?'같은 상품의 다른 발주와 증가량을 구분하기 어렵습니다.':!v.evidenceOK?'비교할 재고 기록이 부족합니다.':v.classification==='unknown'?'아직 반영을 판단할 근거가 부족합니다.':v.classification==='missing'?'관측 기간에 배분할 재고 증가가 확인되지 않았습니다.':v.classification==='partial'?'입고 기록 수량 중 일부만 추정됩니다.':'재고 변동 및 광고 판매 자료에 따른 추정입니다.';
  const groupedAdReference=(sku,start,end)=>{
   const item=items.find(i=>String(i.skuId)===sku);if(!item||!start||!end)return [];
   const names=[inboundAdKey(item.name),inboundAdKey(String(item.name||'').split(/\s+/)[0])].filter(n=>n.length>=2);
@@ -1642,21 +1665,21 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
  const fmt=n=>n==null?'—':n.toLocaleString('ko-KR');
  const sources=[['po','① 발주 리스트','https://supplier.coupang.com/po-web/purchase/order/list','입고 종료일과 입고수량이 포함된 완료 발주 자료'],['receipt','② 입고 상세내역','https://supplier.coupang.com/scm/receive/detail','입고/반출일자·발주번호·SKU 번호·수량 포함 자료']];
  return <section className="w-full px-6 md:px-10 py-6 bg-slate-50 space-y-5">
-  <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3"><h2 className="text-xl font-extrabold">📦 재고 미반영 점검</h2><p className="text-sm text-slate-600">쿠팡 입고 기록과 판매재고 상태를 발주별·상품별로 비교합니다.</p><div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900"><b>입고 기록 ≠ 판매재고 반영</b> · 입고 상세내역 일자과 수량은 쿠팡 입고 상세내역 기준입니다. 판매재고 상태는 재고 변동과 광고 판매량에 따른 추정입니다.</div>
+  <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3"><h2 className="text-xl font-extrabold">📦 재고 미반영 점검</h2><p className="text-sm text-slate-600">쿠팡 입고 기록과 판매재고 상태를 발주별·상품별로 비교합니다.</p><div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900"><b>입고 기록 ≠ 판매재고 반영</b> · 입고 상세내역 일자와 수량은 쿠팡 입고 상세내역 기준입니다. 판매재고는 모든 수동 수집 기록의 증가량과 입고일을 비교해 추정합니다. 입고일과 가까운 증가량이 기록 수량의 80% 이상이면 반영 가능성을 높게 봅니다. 광고 판매량은 보조 근거입니다.</div>
   <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2"><div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('auto')} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 font-extrabold">{autoStage||'쿠팡 발주·입고 자동 수집'}</button><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('visible')} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold">검색된 자료 가져오기</button><button type="button" disabled={busy||otherBusy||!dataReady||!canReuseReceipt} onClick={()=>collectAuto('auto',true)} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold disabled:opacity-50">발주만 다시 수집</button><span className="text-xs font-bold text-slate-700">조회 기간: {from} ~ {to}</span></div><p className="text-xs text-slate-600">아래 조회 기간을 설정한 후 자동 수집하세요. 저장된 입고 기록이 충분하면 발주만 다시 수집할 수 있습니다.</p><details className="text-xs text-slate-500"><summary className="cursor-pointer">수집 방법 안내</summary><p className="mt-1">자동 검색이 막히면 쿠팡에서 기간을 검색한 뒤 ‘검색된 자료 가져오기’를 이용하세요. 수집 검증에 실패하면 기존 자료를 보존합니다.</p></details></div>
   <div className="grid gap-3 md:grid-cols-2">{sources.map(([kind,label,url,hint])=><div key={kind} className="rounded-xl border border-slate-200 p-4 space-y-2"><div className="flex items-center justify-between gap-2"><b>{label}</b><a href={url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-700 underline">쿠팡 열기 ↗</a></div><p className="text-xs text-slate-500">{hint}</p><div className="flex flex-wrap gap-2"><label className="cursor-pointer rounded-lg bg-blue-600 text-white px-3 py-2 text-xs font-bold">엑셀 불러오기<input type="file" accept=".xlsx,.xls,.csv,.tsv" disabled={busy||!dataReady} className="sr-only" onChange={e=>{const f=e.target.files[0];e.target.value='';importFile(kind,f);}}/></label><button disabled={busy||!dataReady} onClick={()=>{setPaste(kind);setPasteText('');}} className="rounded-lg border px-3 py-2 text-xs font-bold">표 붙여넣기</button></div><p className="text-xs text-slate-600">{data[kind]?data[kind].name+' · '+fmt(data[kind].rows.length)+'건'+(data[kind].from?' · '+data[kind].from+' ~ '+data[kind].to:'')+' · '+new Date(data[kind].at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'아직 가져온 자료가 없습니다.'}</p></div>)}</div>
   {paste&&<div className="rounded-xl border p-3 space-y-2"><b className="text-sm">{paste==='po'?'발주 리스트':'입고 상세내역'} 표 붙여넣기</b><textarea rows={5} className="block w-full border rounded-lg p-2 text-sm" placeholder="열 제목과 데이터 행을 포함하여 복사해주세요." value={pasteText} onChange={e=>setPasteText(e.target.value)}/><button disabled={busy||!dataReady||!pasteText.trim()} onClick={importPaste} className="bg-blue-600 text-white rounded-lg px-3 py-2 text-xs font-bold">자료 반영</button><button onClick={()=>setPaste(null)} className="ml-2 px-3 py-2 text-xs">닫기</button></div>}
   {message&&<p role="status" className="text-sm text-slate-700">{message}</p>}
   <div className="rounded-xl border border-blue-200 bg-blue-50/50 p-4 space-y-2"><div className="flex flex-wrap items-center justify-between gap-2"><div><b className="text-sm text-blue-900">③ 광고 판매량 자동 연동</b><p className="text-xs text-slate-600 mt-1">수집 완료 {fmt(Object.values(conversionDays||{}).filter(d=>d?.complete).length)}일 · 로켓 캠페인 {fmt(catalog.length)}개 중 SKU 연결 {fmt(catalog.filter(c=>c.sku).length)}개</p></div><button type="button" onClick={()=>setShowMapping(v=>!v)} className="rounded-lg bg-white border border-blue-200 text-blue-800 px-3 py-2 text-xs font-bold">{showMapping?'광고 연결 접기':'광고 연결 확인 / 설정'}</button></div><p className="text-xs text-slate-600">이름이 정확히 일치하는 단일 SKU는 자동 연결됩니다. 복수 상품 캠페인·간접 전환·윙 광고는 보정에서 제외합니다. 광고 자료가 없는 기간은 0으로 처리하지 않습니다.</p>{showMapping&&<div className="bg-white rounded-lg border p-3 space-y-2"><p className="text-xs text-orange-800">단일 SKU만 광고하는 캠페인임을 확인한 경우에만 직접 연결하세요. 복수 상품 캠페인은 미연결로 유지하세요.</p><div className="max-h-72 overflow-auto"><table className="w-full text-xs"><thead className="bg-slate-100"><tr><th className="p-2 text-left">로켓 캠페인</th><th className="p-2 text-right">기간 직접 판매*</th><th className="p-2 text-left">연결할 SKU</th></tr></thead><tbody>{catalog.map(c=>{const days=Object.entries(conversionDays||{}).filter(([date,d])=>date>=from&&date<=to&&d?.complete);const units=days.flatMap(([,d])=>d.rows||[]).filter(r=>r.name===c.name&&r.supplier===true).reduce((n,r)=>n+(r.direct?.units||0),0);return <tr key={c.name} className="border-t"><td className="p-2">{c.name}</td><td className="p-2 text-right">{days.length?fmt(units):'—'}</td><td className="p-2"><select aria-label={c.name+' SKU 연결'} className="border rounded p-1 max-w-full" value={c.manual?(c.sku||''):'auto'} onChange={e=>setCampaign(c.name,e.target.value)}><option value="auto">자동 ({c.manual?'자동 재검토':c.sku?'SKU '+c.sku:'미연결'})</option><option value="">미연결 / 복수 상품</option>{items.filter(i=>i.excelActive!==false&&/^\d+$/.test(String(i.skuId||''))).map(i=><option key={stockItemKey(i)} value={String(i.skuId)}>{i.name} / {i.option} · {i.skuId}</option>)}</select></td></tr>;})}</tbody></table>{!catalog.length&&<p className="p-3 text-slate-500">광고 현황에 저장된 로켓 자료가 없습니다.</p>}</div><p className="text-xs text-slate-500">* 수집된 날짜의 합계만 표시. 실제 주문일 기준 판매량이 아닙니다.</p></div>}</div>
   <p className="text-xs text-slate-500">자료는 현재 브라우저에 보관됩니다. 검증 실패 시 기존 자료를 유지하며, 쿠팡 원본 및 공유 재고 수량은 변경하지 않습니다.</p></div>
-  <div className="bg-white border rounded-2xl p-4 space-y-4"><div className="flex flex-wrap items-center gap-2 text-sm"><select value={basis} onChange={e=>setBasis(e.target.value)} className="border rounded-lg px-3 py-2"><option value="inbound">입고 상세내역 일자 (기본)</option><option value="receipt">입고 상세내역 일자 (상세내역만)</option><option value="close">입고 처리 종료일</option><option value="planned">입고 예정일</option></select><input aria-label="시작일" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="border rounded-lg p-2"/><span>~</span><input aria-label="종료일" type="date" value={to} onChange={e=>setTo(e.target.value)} className="border rounded-lg p-2"/>{[30,60,90].map(n=><button key={n} onClick={()=>{setFrom(adsDayOffset(todayKst(),1-n));setTo(todayKst());}} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold">{n}일</button>)}<input placeholder="상품명, 발주번호, SKU 검색" value={query} onChange={e=>setQuery(e.target.value)} className="border rounded-lg p-2 flex-1 min-w-[180px]"/><select value={filter} onChange={e=>setFilter(e.target.value)} className="border rounded-lg p-2"><option value="all">전체 발주</option><option value="receiptmatch">입고 기록 일치</option><option value="receiptreview">입고 기록 확인 필요</option><option value="stockestimate">재고 반영 추정</option><option value="stocksuspect">재고 미반영 의심</option><option value="stockunknown">재고 확인 불가·보류</option><option value="suspect">미입고·미반영 의심만</option></select></div>
+  <div className="bg-white border rounded-2xl p-4 space-y-4"><div className="flex flex-wrap items-center gap-2 text-sm"><select value={basis} onChange={e=>setBasis(e.target.value)} className="border rounded-lg px-3 py-2"><option value="inbound">입고 상세내역 일자 (기본)</option><option value="receipt">입고 상세내역 일자 (상세내역만)</option><option value="close">입고 처리 종료일</option><option value="planned">입고 예정일</option></select><input aria-label="시작일" type="date" value={from} onChange={e=>setFrom(e.target.value)} className="border rounded-lg p-2"/><span>~</span><input aria-label="종료일" type="date" value={to} onChange={e=>setTo(e.target.value)} className="border rounded-lg p-2"/>{[30,60,90].map(n=><button key={n} onClick={()=>{setFrom(adsDayOffset(todayKst(),1-n));setTo(todayKst());}} className="rounded-lg bg-slate-100 px-3 py-2 text-xs font-bold">{n}일</button>)}<input placeholder="상품명, 발주번호, SKU 검색" value={query} onChange={e=>setQuery(e.target.value)} className="border rounded-lg p-2 flex-1 min-w-[180px]"/><select value={filter} onChange={e=>setFilter(e.target.value)} className="border rounded-lg p-2"><option value="all">전체 발주</option><option value="receiptmatch">입고 기록 일치</option><option value="receiptreview">입고 기록 확인 필요</option><option value="stockestimate">재고 반영 추정 포함</option><option value="stocksuspect">재고 미반영 의심</option><option value="stockunknown">재고 확인 불가·보류 포함</option><option value="suspect">미입고·미반영 의심만</option></select></div>
   <div className="flex flex-wrap items-center gap-3">
    <button type="button" onClick={()=>setFilter('all')} className={'rounded-lg bg-slate-100 px-4 py-2 text-sm font-extrabold '+(filter==='all'?'ring-2 ring-blue-500':'')}>전체 {fmt(scoped.length)}건</button>
    <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-bold text-slate-500">쿠팡 입고 기록</span>{[['receiptmatch','기록 일치','bg-emerald-50 text-emerald-800 border-emerald-200'],['receiptreview','확인 필요','bg-amber-50 text-amber-800 border-amber-200']].map(([key,label,css])=><button key={key} type="button" aria-pressed={filter===key} onClick={()=>setFilter(filter===key?'all':key)} className={'rounded-lg border px-3 py-2 text-sm font-bold '+css+(filter===key?' ring-2 ring-blue-500':'')}>{label} {fmt(scoped.filter(r=>filterMatches(r,key)).length)}건</button>)}</div>
-   <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-bold text-slate-500">판매재고</span>{[['stockestimate','반영 추정','bg-blue-50 text-blue-800 border-blue-200'],['stocksuspect','미반영 의심','bg-red-50 text-red-800 border-red-200'],['stockunknown','확인 불가·보류','bg-violet-50 text-violet-800 border-violet-200']].map(([key,label,css])=><button key={key} type="button" aria-pressed={filter===key} onClick={()=>setFilter(filter===key?'all':key)} className={'rounded-lg border px-3 py-2 text-sm font-bold '+css+(filter===key?' ring-2 ring-blue-500':'')}>{label} {fmt(scoped.filter(r=>filterMatches(r,key)).length)}건</button>)}</div>
+   <div className="flex flex-wrap items-center gap-2"><span className="text-xs font-bold text-slate-500">판매재고</span>{[['stockestimate','반영 추정 포함','bg-blue-50 text-blue-800 border-blue-200'],['stocksuspect','미반영 의심','bg-red-50 text-red-800 border-red-200'],['stockunknown','확인 불가·보류 포함','bg-violet-50 text-violet-800 border-violet-200']].map(([key,label,css])=><button key={key} type="button" aria-pressed={filter===key} onClick={()=>setFilter(filter===key?'all':key)} className={'rounded-lg border px-3 py-2 text-sm font-bold '+css+(filter===key?' ring-2 ring-blue-500':'')}>{label} {fmt(scoped.filter(r=>filterMatches(r,key)).length)}건</button>)}</div>
    <button type="button" onClick={()=>setFilter(filter==='suspect'?'all':'suspect')} aria-pressed={filter==='suspect'} className={'ml-auto rounded-lg border px-3 py-2 text-sm font-extrabold '+(filter==='suspect'?'bg-red-700 text-white border-red-700':'bg-red-50 text-red-800 border-red-200')}>미입고·미반영 의심만 · {fmt(scoped.filter(suspect).length)}건</button>
   </div>
-  <p className="text-xs text-slate-500">입고 상세내역 일자는 입고 상세내역에 기록된 날짜입니다. 센터 도착 시각을 의미하지 않습니다. ‘확인 불가·보류’는 재고 반영도 미반영도 확인되지 않은 상태입니다.</p>
+  <p className="text-xs text-slate-500">입고 상세내역 일자는 입고 상세내역에 기록된 날짜입니다. 센터 도착 시각을 의미하지 않습니다. 판매재고 필터는 발주 내 해당 SKU가 하나라도 있으면 포함합니다. ‘확인 불가·보류’는 재고 반영도 미반영도 확인되지 않은 상태입니다.</p>
   {(!data.po||!data.receipt)&&<p role="note" className="rounded-lg border border-amber-200 bg-amber-50 p-3 text-sm text-amber-900">{!data.po?'발주 리스트가 아직 수집되지 않았습니다. 입고 상세내역에 있는 발주번호는 표시되지만 발주서 대조가 불가능해 판단 보류입니다. ‘발주만 다시 수집’을 실행하세요.':'입고 상세내역이 아직 수집되지 않아 입고수량과 재고 반영을 대조할 수 없습니다.'}</p>}
   <div className="overflow-auto rounded-xl border border-slate-200">
   <table className="w-full text-sm text-left" style={{minWidth:850,tableLayout:'fixed'}}>
@@ -1673,12 +1696,12 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
       <td className="px-3 py-2.5 text-sm font-semibold border-r border-slate-100">{i===0&&<>{plannedDays.length?plannedDays.map(d=><div key={d}>{d}</div>):'—'}{r.close&&<p className="text-[11px] text-slate-500 font-normal mt-1">처리 종료 {r.close.slice(0,10)}</p>}</>}</td>
       <td className="px-3 py-2.5 font-medium text-emerald-800 bg-emerald-50/30">{v.detail.length?v.detail.map(d=><div key={d.date} className="whitespace-nowrap">{d.date}{v.detail.length>1&&<span className="ml-1 text-xs font-normal">({fmt(d.qty)}개)</span>}</div>):<span className="text-slate-500 font-normal">기록 없음</span>}</td>
       <td className="px-3 py-2.5 text-right text-emerald-800 bg-emerald-50/30"><b className="tabular-nums">{data.receipt&&v.detail.length?fmt(v.qty)+'개':'—'}</b>{v.expected!==null&&v.expected!==v.qty&&<p className="text-xs text-amber-700">발주서 {fmt(v.expected)}개</p>}</td>
-      <td className="px-3 py-2.5 border-l border-slate-200"><span className={'inline-block rounded-md px-2 py-1 text-xs font-bold '+inboundLabels[v.classification][1]}>{inboundLabels[v.classification][0]}</span>{v.classification==='conflict'?<p className="text-xs text-slate-500 mt-1">같은 상품의 여러 발주</p>:v.classification==='unknown'?<p className="text-xs text-slate-500 mt-1">반영 근거 부족</p>:v.evidenceOK&&<><p className="mt-1 text-xs text-slate-700">{v.classification==='missing'?'배분된 수량 없음':'추정 '+fmt(v.raw+v.adjusted)+' / '+fmt(v.qty)+'개'}{v.classification==='partial'&&<span className="text-amber-700 ml-1">· 미확인 {fmt(Math.max(0,v.qty-v.raw-v.adjusted))}개</span>}</p>{v.candidateDates.length>0&&<p className="text-xs text-slate-500">추정일 {v.candidateDates[0]}{v.candidateDates.length>1?' ~ '+v.candidateDates.at(-1):''}</p>}</>}</td>
+      <td className="px-3 py-2.5 border-l border-slate-200"><span className={'inline-block rounded-md px-2 py-1 text-xs font-bold '+inboundLabels[v.classification][1]}>{inboundLabels[v.classification][0]}</span>{v.classification==='conflict'?<p className="text-xs text-slate-500 mt-1">같은 상품의 여러 발주</p>:v.classification==='unknown'?<p className="text-xs text-slate-500 mt-1">반영 근거 부족</p>:v.evidenceOK&&<><p className="mt-1 text-xs text-slate-700">{v.classification==='missing'?'배분된 수량 없음':'관측 증가 '+fmt(v.raw)+' / '+fmt(v.qty)+'개'+(v.adjusted?' · 광고 보정 '+fmt(v.adjusted)+'개':'')}{v.classification==='partial'&&<span className="text-amber-700 ml-1">· 미확인 {fmt(Math.max(0,v.qty-v.raw-v.adjusted))}개</span>}</p>{v.candidateDates.length>0&&<p className="text-xs text-slate-500">추정일 {v.candidateDates[0]}{v.candidateDates.length>1?' ~ '+v.candidateDates.at(-1):''}</p>}</>}</td>
       <td className="px-3 py-2.5 text-xs">
         {!v.detail.length?<span className="text-slate-500">—</span>:<button type="button" aria-expanded={openEvidence===r.id+'|'+v.sku} className="text-slate-600 font-bold whitespace-nowrap" onClick={()=>setOpenEvidence(openEvidence===r.id+'|'+v.sku?null:r.id+'|'+v.sku)}> {openEvidence===r.id+'|'+v.sku?'접기 ▴':'자세히 ▾'}</button>}
       </td>
     </tr>
-    {openEvidence===r.id+'|'+v.sku&&v.detail.length>0&&<tr><td colSpan={6} className="bg-slate-50 px-5 py-3 text-xs border-t"><div className="max-w-3xl text-slate-700 space-y-2"><b className="block text-slate-800">{v.name} · {inboundLabels[v.classification][0]}</b><p>{reason(r,v)}</p><p>발주서 총 입고 기록: {r.expected==null?'미확인':fmt(r.expected)+'개'}<br/>상세내역 총 기록: {data.receipt?fmt(r.actual)+'개':'미조회'}</p>{v.conflict&&v.evidenceOK&&<p className="rounded bg-violet-50 p-2 text-violet-800">오래된 입고부터 임시 배분한 참고 수량: {fmt(v.raw+v.adjusted)}개. 실제 반영량이 아닙니다.</p>}{v.detail.map(d=>{const e=d.evidence,shared=groupedAdReference(d.sku,d.date,e.lastSeen);return <div key={d.date} className="border-t pt-2 space-y-1"><b>{d.date} · 입고 기록 {fmt(d.qty)}개</b><p>재고 증가 배분 {fmt(e.raw)}개 · 광고 판매 보정 {fmt(e.adjusted)}개</p><p>광고 자료 확인 {fmt(e.adDays||0)}일 / 미연결·누락 {fmt(e.missingAdDays||0)}일</p>{e.baseline&&<p className="text-amber-700">입고 전 재고 기록 없음</p>}{e.gap&&<p className="text-amber-700">재고 조회 날짜 공백</p>}{shared.length>0&&<details><summary className="cursor-pointer">복수 상품 광고 참고 (수량 배분 제외)</summary>{shared.map(c=><p key={c.name}>{c.name} · {fmt(c.units)}개</p>)}</details>}{e.events.map((event,j)=><p key={j}>{event.date}{event.time?' '+event.time:''} · {fmt(event.before)} → {fmt(event.after)} · 배분 +{fmt(event.raw+event.adjusted)}</p>)}</div>;})}</div></td></tr>}
+    {openEvidence===r.id+'|'+v.sku&&v.detail.length>0&&<tr><td colSpan={6} className="bg-slate-50 px-5 py-3 text-xs border-t"><div className="max-w-3xl text-slate-700 space-y-2"><b className="block text-slate-800">{v.name} · {inboundLabels[v.classification][0]}</b><p>{reason(r,v)}</p><p>발주서 총 입고 기록: {r.expected==null?'미확인':fmt(r.expected)+'개'}<br/>상세내역 총 기록: {data.receipt?fmt(r.actual)+'개':'미조회'}</p>{v.conflict&&<p className="rounded bg-violet-50 p-2 text-violet-800">입고일과 가까운 재고 증가를 우선 비교했습니다. 다른 발주의 반영 가능성도 있습니다.</p>}{v.detail.map(d=>{const e=d.evidence,shared=groupedAdReference(d.sku,d.date,e.lastSeen);return <div key={d.date} className="border-t pt-2 space-y-1"><b>{d.date} · 입고 기록 {fmt(d.qty)}개</b><p>입고와 연결한 재고 증가 {fmt(e.raw)}개 · 광고 판매 보정 {fmt(e.adjusted)}개</p><p>광고 자료 확인 {fmt(e.adDays||0)}일 / 미연결·누락 {fmt(e.missingAdDays||0)}일</p>{e.baseline&&<p className="text-amber-700">입고 전 재고 기록 없음</p>}{e.gap&&<p className="text-amber-700">재고 조회 날짜 공백</p>}{shared.length>0&&<details><summary className="cursor-pointer">복수 상품 광고 참고 (수량 배분 제외)</summary>{shared.map(c=><p key={c.name}>{c.name} · {fmt(c.units)}개</p>)}</details>}{e.events.map((event,j)=><p key={j}>{event.date}{event.time?' '+event.time:''} · {fmt(event.before)} → {fmt(event.after)} · 관측 증가 +{fmt(event.raw)}개{event.adjusted>0?' · 광고 보정 +'+fmt(event.adjusted)+'개':''}</p>)}{(e.ambiguousEvents||[]).slice(-3).map((event,j)=><p key={'amb'+j} className="text-slate-500">{event.date} · {fmt(event.before)} → {fmt(event.after)} · {event.reason}</p>)}</div>;})}</div></td></tr>}
     </React.Fragment>)}
    </tbody>;})}
   </table>{!rows.length&&<p className="p-12 text-center text-slate-500 text-sm">{!data.po&&!data.receipt?'위에서 발주 리스트와 입고 상세내역을 불러오세요.':filter==='suspect'?'선택 기간에 의심 조건을 충족한 건이 없습니다. 확인 불가·보류 건은 별도로 확인하세요.':'선택한 기간 및 조건에 맞는 자료가 없습니다.'}</p>}</div></div>
