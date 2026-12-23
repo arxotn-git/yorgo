@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=5.0, user-scalable=yes">
-    <title>로켓배송 재고 현황 (v133)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
+    <title>로켓배송 재고 현황 (v134)</title><!-- APP_VERSION과 함께 수동 갱신 필요 -->
     <!-- Tailwind CSS CDN -->
     <script src="https://cdn.tailwindcss.com"></script>
     <!-- Inter & Noto Sans Font -->
@@ -129,8 +129,8 @@
 <script type="text/babel" data-presets="react-classic,env">
 const { useState, useMemo, useEffect, useRef } = React;
 
-const APP_VERSION = 133;
-const APP_UPDATED_AT = "2026-12-22 18:00"; // 입고·발주 자료 별도 저장소 V133
+const APP_VERSION = 134;
+const APP_UPDATED_AT = "2026-12-23 09:04"; // 입고 분할 수집 및 발주 재시도 V134
 const LS_KEY = "argo_dashboard_master_v63"; // Preserve existing offline cache across app upgrades.
 
 const firebaseConfig = {
@@ -1519,22 +1519,30 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
  };
  const collectingRef=useRef(false);
  const [autoStage,setAutoStage]=useState('');
- const collectAuto=async(mode='auto')=>{
+ const canReuseReceipt=!!(data.receipt?.name==='쿠팡 자동 수집 · 실제 입고일'&&data.receipt.from<=adsDayOffset(from,-30)&&data.receipt.to>=to&&Array.isArray(data.receipt.rows));
+ const collectAuto=async(mode='auto',reuse=false)=>{
+  if(reuse&&!canReuseReceipt){setMessage('저장된 입고 상세내역이 조회 범위를 포함하지 않습니다. 먼저 자동 수집을 실행해주세요.');return;}
   if(collectingRef.current||busy||otherBusy||!dataReady)return;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(from)||!/^\d{4}-\d{2}-\d{2}$/.test(to)||from>to){setMessage('조회 시작일과 종료일을 확인해주세요.');return;}
   if(to>todayKst()){setMessage('종료일은 오늘까지 선택해주세요.');return;}
   collectingRef.current=true;setBusy(true);setMessage('');
   try{
    const ping=await bridge('YORGO_STOCK_PING',[],7000);
-   if(!ping.ok||!ping.inboundCollector||ping.bridgeRevision<132)throw Error('V132 Chrome 보조 기능 설치가 필요합니다. 확장 프로그램 파일 3개를 교체하고 확장 프로그램 및 웹페이지를 새로고침하세요.');
+   if(!ping.ok||!ping.inboundCollector||ping.bridgeRevision<134)throw Error('V134 Chrome 보조 기능 설치가 필요합니다. 확장 프로그램 파일 3개를 교체하고 확장 프로그램 및 웹페이지를 새로고침하세요.');
    const pull=async(kind,start,end)=>{
     const parsed={rows:[],skipped:0,sourceCount:0};
     const ranges=[];
     if(mode==='visible')ranges.push([start,end]);
-    else for(let cur=start;cur<=end;){const last=adsDayOffset(cur,29)>end?end:adsDayOffset(cur,29);ranges.push([cur,last]);cur=adsDayOffset(last,1);if(ranges.length>36)throw Error('조회 기간이 너무 깁니다. 90일 단위로 나눠주세요.');}
+    else for(let cur=start;cur<=end;){const days=kind==='receipt'?6:29;const last=adsDayOffset(cur,days)>end?end:adsDayOffset(cur,days);ranges.push([cur,last]);cur=adsDayOffset(last,1);if(ranges.length>36)throw Error('조회 기간이 너무 깁니다. 90일 단위로 나눠주세요.');}
     for(let i=0;i<ranges.length;i++){
      const [a,b]=ranges[i];setAutoStage((kind==='po'?'발주 리스트':'입고 상세내역')+' 수집 중 · '+(i+1)+'/'+ranges.length+' ('+a+' ~ '+b+')');
      const response=await bridge('YORGO_INBOUND_FETCH',[kind,a,b,mode],260000);
+     if(mode==='auto'&&!response.ok&&a<b&&/INBOUND_SPLIT_REQUIRED|조회 시간 제한/.test(response.message||'')){
+      const mid=adsDayOffset(a,Math.floor((Date.parse(b)-Date.parse(a))/86400000/2));
+      ranges.splice(i,1,[a,mid],[adsDayOffset(mid,1),b]);i--;
+      if(ranges.length>180)throw Error('조회 구간이 너무 많습니다. 기간을 줄여주세요.');
+      continue;
+     }
      if(!response.ok||!Array.isArray(response.matrix)||!Number.isSafeInteger(response.total)||response.total!==response.matrix.length-1)throw Error(response.message||('조회 실패: '+response.status));
      if(response.from>a||response.to<b)throw Error('자료의 검색 기간이 조회 조건과 맞지 않습니다.');
      if(mode==='auto'&&(response.from!==a||response.to!==b))throw Error('쿠팡에 설정한 조회 기간이 변경됐습니다.');
@@ -1550,14 +1558,15 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
    // Collect actual receipt records first; then extend the PO planned-date search around them.
    // Actual PO close dates are read from the result rows, not used as an unavailable server filter.
    const receiptFrom=adsDayOffset(from,-30);
-   const receipt=await pull('receipt',receiptFrom,to);
+   const receipt=reuse?dataRef.current.receipt:await pull('receipt',receiptFrom,to);
    const atReceipt=new Date().toISOString();
-   const partial={po:dataRef.current.po,receipt:{...receipt,at:atReceipt,name:'쿠팡 자동 수집 · 실제 입고일',from:receiptFrom,to}};
+   const receiptRecord=reuse?receipt:{...receipt,at:atReceipt,name:'쿠팡 자동 수집 · 실제 입고일',from:receiptFrom,to};
+   const partial={po:dataRef.current.po,receipt:receiptRecord};
    const receiptSaved=await retainInbound(partial);
    setMessage('입고 상세내역 '+receipt.rows.length.toLocaleString()+'행 확보'+(receiptSaved?' · 저장 완료':' · 저장 실패(화면에는 유지)')+' · 발주 리스트 대조 중');
    // Planned date can differ materially from actual receipt. Widen by 30 days where relevant,
    // while reporting uncovered purchase IDs rather than claiming complete matching.
-   const earliestReceipt=receipt.rows.map(r=>r.date.slice(0,10)).sort()[0]||receiptFrom;
+   const earliestReceipt=receipt.rows.map(r=>r.date.slice(0,10)).filter(d=>d>=receiptFrom&&d<=to).sort()[0]||receiptFrom;
    const poFrom=adsDayOffset(earliestReceipt,-30),poTo=adsDayOffset(to,30);
    let po;
    try{po=await pull('po',poFrom,poTo);}
@@ -1566,7 +1575,7 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
    const poIds=new Set(po.rows.map(r=>r.po)),unlinked=[...receiptIds].filter(id=>!poIds.has(id));
    const at=new Date().toISOString(),next={
     po:{...po,at,name:'쿠팡 자동 수집 · 입고예정일',from:poFrom,to:poTo,unlinkedCount:unlinked.length},
-    receipt:{...receipt,at,name:'쿠팡 자동 수집 · 실제 입고일',from:receiptFrom,to}
+    receipt:receiptRecord
    };
    const finalSaved=await retainInbound(next);
    setMessage('수집 완료 · 발주 '+po.rows.length.toLocaleString()+'행 / 입고 '+receipt.rows.length.toLocaleString()+'행 (제외 '+(po.skipped+receipt.skipped).toLocaleString()+'행). 선택 기간 발주번호 '+receiptIds.size+'건 중 '+unlinked.length+'건은 발주서 미확인입니다.'+(finalSaved?'':' 저장 실패: 현재 화면에서는 유지되지만 새로고침하면 사라질 수 있습니다.'));
@@ -1601,7 +1610,7 @@ function InboundReview({items,dates,times,conversionDays,bridge,otherBusy}){
  const sources=[['po','① 발주 리스트','https://supplier.coupang.com/po-web/purchase/order/list','입고 종료일과 입고수량이 포함된 완료 발주 자료'],['receipt','② 입고 상세내역','https://supplier.coupang.com/scm/receive/detail','입고/반출일자·발주번호·SKU 번호·수량 포함 자료']];
  return <section className="w-full px-6 md:px-10 py-6 bg-slate-50 space-y-5">
   <div className="rounded-3xl border border-slate-200 bg-white p-6 space-y-3"><h2 className="text-xl font-extrabold">📦 재고 미반영 점검</h2><p className="text-sm text-slate-600">발주번호별 실제 입고 수량과 재고 변동을 대조하고 광고 직접 판매수량으로 보조 추정합니다.</p><div className="rounded-xl bg-amber-50 border border-amber-200 p-3 text-sm text-amber-900">표시 결과는 추정입니다. 매일 첫 재고 집계와 최근 당일 집계를 비교하며, 로켓 광고 직접 전환(14일 기여 기준)을 날짜 단위 참고치로 더합니다. 광고 수량에는 실제 판매 시점 차이가 있고 자연 판매·반출은 알 수 없습니다. 같은 SKU의 여러 발주는 오래된 입고부터 임시 배분하고 겹침으로 표시합니다.</div>
-  <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2"><div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('auto')} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 font-extrabold">{autoStage||'쿠팡 발주·입고 자동 수집'}</button><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('visible')} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold">검색된 자료 가져오기</button><span className="text-xs font-bold text-slate-700">조회 기간: {from} ~ {to}</span></div><p className="text-xs text-slate-600">아래 날짜를 설정하고 자동 수집을 누르면 Chrome 보조 기능에서 서플라이어 허브 발주 리스트와 입고 상세내역을 읽습니다. 엑셀 업로드가 필요 없습니다. 날짜 설정이나 전체 건수 검증이 불가능하면 기존 자료를 보존합니다.</p><p className="text-xs text-slate-600">자동 검색이 막히면 아래 쿠팡 열기 링크에서 발주 리스트의 입고예정일 기준과 입고 상세내역 기간을 검색 후 ‘검색된 자료 가져오기’를 이용할 수 있습니다. 입고 상세를 먼저 읽고 발주 리스트는 입고예정일 범위를 넓혀 실제 입고 종료 열에서 대조합니다. 연결되지 않은 발주는 판단 보류로 표시합니다.</p></div>
+  <div className="rounded-xl border border-blue-200 bg-blue-50 p-4 space-y-2"><div className="flex flex-wrap items-center gap-2"><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('auto')} className="bg-blue-600 hover:bg-blue-700 disabled:opacity-50 text-white rounded-lg px-4 py-2 font-extrabold">{autoStage||'쿠팡 발주·입고 자동 수집'}</button><button type="button" disabled={busy||otherBusy||!dataReady} onClick={()=>collectAuto('visible')} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold">검색된 자료 가져오기</button><button type="button" disabled={busy||otherBusy||!dataReady||!canReuseReceipt} onClick={()=>collectAuto('auto',true)} className="bg-white border border-blue-300 text-blue-800 rounded-lg px-3 py-2 text-xs font-bold disabled:opacity-50">발주만 다시 수집</button><span className="text-xs font-bold text-slate-700">조회 기간: {from} ~ {to}</span></div><p className="text-xs text-slate-600">아래 날짜를 설정하고 자동 수집을 누르면 Chrome 보조 기능에서 서플라이어 허브 발주 리스트와 입고 상세내역을 읽습니다. 엑셀 업로드가 필요 없습니다. 입고 상세내역은 기간을 나누어 수집합니다. 저장된 입고 자료가 조회 범위를 포함하면 ‘발주만 다시 수집’으로 이어갈 수 있습니다. 검증 실패 시 기존 자료를 보존합니다.</p><p className="text-xs text-slate-600">자동 검색이 막히면 아래 쿠팡 열기 링크에서 발주 리스트의 입고예정일 기준과 입고 상세내역 기간을 검색 후 ‘검색된 자료 가져오기’를 이용할 수 있습니다. 입고 상세를 먼저 읽고 발주 리스트는 입고예정일 범위를 넓혀 실제 입고 종료 열에서 대조합니다. 연결되지 않은 발주는 판단 보류로 표시합니다.</p></div>
   <div className="grid gap-3 md:grid-cols-2">{sources.map(([kind,label,url,hint])=><div key={kind} className="rounded-xl border border-slate-200 p-4 space-y-2"><div className="flex items-center justify-between gap-2"><b>{label}</b><a href={url} target="_blank" rel="noopener noreferrer" className="text-xs text-blue-700 underline">쿠팡 열기 ↗</a></div><p className="text-xs text-slate-500">{hint}</p><div className="flex flex-wrap gap-2"><label className="cursor-pointer rounded-lg bg-blue-600 text-white px-3 py-2 text-xs font-bold">엑셀 불러오기<input type="file" accept=".xlsx,.xls,.csv,.tsv" disabled={busy||!dataReady} className="sr-only" onChange={e=>{const f=e.target.files[0];e.target.value='';importFile(kind,f);}}/></label><button disabled={busy||!dataReady} onClick={()=>{setPaste(kind);setPasteText('');}} className="rounded-lg border px-3 py-2 text-xs font-bold">표 붙여넣기</button></div><p className="text-xs text-slate-600">{data[kind]?data[kind].name+' · '+fmt(data[kind].rows.length)+'건'+(data[kind].from?' · '+data[kind].from+' ~ '+data[kind].to:'')+' · '+new Date(data[kind].at).toLocaleString('ko-KR',{timeZone:'Asia/Seoul'}):'아직 가져온 자료가 없습니다.'}</p></div>)}</div>
   {paste&&<div className="rounded-xl border p-3 space-y-2"><b className="text-sm">{paste==='po'?'발주 리스트':'입고 상세내역'} 표 붙여넣기</b><textarea rows={5} className="block w-full border rounded-lg p-2 text-sm" placeholder="열 제목과 데이터 행을 포함하여 복사해주세요." value={pasteText} onChange={e=>setPasteText(e.target.value)}/><button disabled={busy||!dataReady||!pasteText.trim()} onClick={importPaste} className="bg-blue-600 text-white rounded-lg px-3 py-2 text-xs font-bold">자료 반영</button><button onClick={()=>setPaste(null)} className="ml-2 px-3 py-2 text-xs">닫기</button></div>}
   {message&&<p role="status" className="text-sm text-slate-700">{message}</p>}
